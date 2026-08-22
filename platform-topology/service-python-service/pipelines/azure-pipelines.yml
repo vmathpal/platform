@@ -1,0 +1,62 @@
+# CI ONLY. This pipeline builds, tests, scans, signs, and pushes an
+# image -- it never touches the cluster. The final step opens a PR
+# against platform-gitops bumping this service image tag; ArgoCD
+# takes it from there.
+
+trigger:
+  branches:
+    include: [main]
+
+pr:
+  branches:
+    include: [main]
+
+variables:
+  - group: platform-shared-secrets
+  - name: serviceName
+    value: "python-service"
+
+stages:
+  - stage: Build_Test_Scan
+    jobs:
+      - job: build
+        pool:
+          vmImage: "ubuntu-22.04"
+        steps:
+          - template: ../shared-templates/build-service-template.yml@templates
+            parameters:
+              serviceName: $(serviceName)
+              servicePath: "."
+              language: "python"
+              acrName: $(ACR_NAME)
+
+  - stage: Propose_Deploy
+    dependsOn: Build_Test_Scan
+    condition: and(succeeded(), ne(variables["Build.Reason"], "PullRequest"))
+    jobs:
+      - job: bump_gitops_tag
+        pool:
+          vmImage: "ubuntu-22.04"
+        steps:
+          - checkout: none
+          - script: |
+              set -e
+              git clone https://$(GITOPS_PR_PAT)@$(GITOPS_REPO_URL) gitops
+              cd gitops
+              git checkout -b bump-python-service-$(Build.BuildId)
+              sed -i "s/tag: .*/tag: \"$(Build.BuildId)\"/" services/python-service/values-prod.yaml
+              git config user.email "ci-bot@platform.internal"
+              git config user.name "ci-bot"
+              git commit -am "chore(python-service): bump image tag to $(Build.BuildId)"
+              git push origin bump-python-service-$(Build.BuildId)
+              az repos pr create \
+                --repository platform-gitops \
+                --source-branch bump-python-service-$(Build.BuildId) \
+                --target-branch main \
+                --title "chore(python-service): deploy build $(Build.BuildId)" \
+                --description "Automated tag bump from service-python-service CI." \
+                --auto-complete true \
+                --squash true
+            displayName: "Open PR to platform-gitops (image tag bump)"
+            env:
+              AZURE_DEVOPS_EXT_PAT: $(GITOPS_PR_PAT)

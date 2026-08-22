@@ -1,0 +1,62 @@
+# CI ONLY. This pipeline builds, tests, scans, signs, and pushes an
+# image -- it never touches the cluster. The final step opens a PR
+# against platform-gitops bumping this service image tag; ArgoCD
+# takes it from there.
+
+trigger:
+  branches:
+    include: [main]
+
+pr:
+  branches:
+    include: [main]
+
+variables:
+  - group: platform-shared-secrets
+  - name: serviceName
+    value: "java-service"
+
+stages:
+  - stage: Build_Test_Scan
+    jobs:
+      - job: build
+        pool:
+          vmImage: "ubuntu-22.04"
+        steps:
+          - template: ../shared-templates/build-service-template.yml@templates
+            parameters:
+              serviceName: $(serviceName)
+              servicePath: "."
+              language: "java"
+              acrName: $(ACR_NAME)
+
+  - stage: Propose_Deploy
+    dependsOn: Build_Test_Scan
+    condition: and(succeeded(), ne(variables["Build.Reason"], "PullRequest"))
+    jobs:
+      - job: bump_gitops_tag
+        pool:
+          vmImage: "ubuntu-22.04"
+        steps:
+          - checkout: none
+          - script: |
+              set -e
+              git clone https://$(GITOPS_PR_PAT)@$(GITOPS_REPO_URL) gitops
+              cd gitops
+              git checkout -b bump-java-service-$(Build.BuildId)
+              sed -i "s/tag: .*/tag: \"$(Build.BuildId)\"/" services/java-service/values-prod.yaml
+              git config user.email "ci-bot@platform.internal"
+              git config user.name "ci-bot"
+              git commit -am "chore(java-service): bump image tag to $(Build.BuildId)"
+              git push origin bump-java-service-$(Build.BuildId)
+              az repos pr create \
+                --repository platform-gitops \
+                --source-branch bump-java-service-$(Build.BuildId) \
+                --target-branch main \
+                --title "chore(java-service): deploy build $(Build.BuildId)" \
+                --description "Automated tag bump from service-java-service CI." \
+                --auto-complete true \
+                --squash true
+            displayName: "Open PR to platform-gitops (image tag bump)"
+            env:
+              AZURE_DEVOPS_EXT_PAT: $(GITOPS_PR_PAT)

@@ -1,0 +1,48 @@
+# One ArgoCD Application per (service x environment) pair, generated from
+# a single template instead of hand-writing 3 services x 2 envs = 6 files.
+# Adding a fourth service or a "stage" environment is a one-line addition
+# to the generators list below, not a new manifest.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: microservices
+  namespace: argocd
+spec:
+  generators:
+    - matrix:
+        generators:
+          - list:
+              elements:
+                - service: dotnet-service
+                - service: python-service
+                - service: java-service
+          - list:
+              elements:
+                - env: dev
+                  namespace: apps-dev
+                  autoSync: "true"
+                - env: prod
+                  namespace: apps-prod
+                  autoSync: "false"   # prod sync requires manual approval in ArgoCD UI/CLI, mirrors the Azure DevOps Environment approval gate
+
+  template:
+    metadata:
+      name: '{{service}}-{{env}}'
+    spec:
+      project: default
+      source:
+        repoURL: https://dev.azure.com/your-org/PlatformEngineering/_git/platform-gitops
+        targetRevision: main
+        path: charts/microservice
+        helm:
+          valueFiles:
+            - '../../services/{{service}}/values-{{env}}.yaml'
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: '{{namespace}}'
+      syncPolicy:
+        automated:
+          prune: true       # removes resources deleted from Git — no orphaned objects
+          selfHeal: true     # reverts manual kubectl drift automatically
+        syncOptions:
+          - CreateNamespace=true

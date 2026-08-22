@@ -1,0 +1,11 @@
+image:
+  repository: acrprod.azurecr.io/java-service
+  tag: "REPLACED_BY_CI"   # bumped automatically by the service repo's CI pipeline
+replicaCount: 1
+autoscaling:
+  enabled: false
+resources:
+  requests: { cpu: 50m, memory: 64Mi }
+  limits: { cpu: 250m, memory: 256Mi }
+workloadIdentity:
+  clientId: "REPLACE_WITH_DEV_MI_CLIENT_ID"   # from platform-infra module.aks / a dedicated per-service MI

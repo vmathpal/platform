@@ -1,0 +1,10 @@
+image:
+  repository: acrprod.azurecr.io/java-service
+  tag: "REPLACED_BY_CI"
+replicaCount: 3
+autoscaling:
+  enabled: true
+  minReplicas: 3
+  maxReplicas: 15
+workloadIdentity:
+  clientId: "REPLACE_WITH_PROD_MI_CLIENT_ID"

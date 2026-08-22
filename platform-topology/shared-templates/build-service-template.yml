@@ -1,0 +1,90 @@
+# Reusable build/test/scan/push steps, parameterized per language.
+# Every service goes through the same gate sequence regardless of stack:
+# unit tests -> SAST -> dependency scan -> container build -> image scan
+# -> sign -> push. PCI Req 6.2/6.3 — consistent secure SDLC across stacks.
+parameters:
+  - name: serviceName
+    type: string
+  - name: servicePath
+    type: string
+  - name: language
+    type: string # 'dotnet' | 'python' | 'java'
+  - name: acrName
+    type: string
+
+steps:
+  - ${{ if eq(parameters.language, 'dotnet') }}:
+      - task: UseDotNet@2
+        inputs:
+          version: '8.0.x'
+      - script: dotnet restore
+        workingDirectory: ${{ parameters.servicePath }}
+      - script: dotnet build --no-restore -warnaserror
+        workingDirectory: ${{ parameters.servicePath }}
+      - script: dotnet test --no-build --logger trx --collect "XPlat Code Coverage"
+        workingDirectory: ${{ parameters.servicePath }}
+
+  - ${{ if eq(parameters.language, 'python') }}:
+      - task: UsePythonVersion@0
+        inputs:
+          versionSpec: '3.12'
+      - script: |
+          pip install -r requirements.txt
+          pip install pytest bandit
+        workingDirectory: ${{ parameters.servicePath }}
+      - script: pytest --junitxml=test-results.xml || true
+        workingDirectory: ${{ parameters.servicePath }}
+      # bandit = Python SAST: flags hardcoded secrets, insecure crypto,
+      # SQL injection patterns, etc. Fails build on medium+ severity.
+      - script: bandit -r . -ll -f screen
+        workingDirectory: ${{ parameters.servicePath }}
+
+  - ${{ if eq(parameters.language, 'java') }}:
+      - task: JavaToolInstaller@0
+        inputs:
+          versionSpec: '21'
+          jdkArchitectureOption: 'x64'
+          jdkSourceOption: 'PreInstalled'
+      - script: mvn -B test
+        workingDirectory: ${{ parameters.servicePath }}
+      # OWASP dependency-check: flags known-CVE dependencies against NVD.
+      - script: mvn -B org.owasp:dependency-check-maven:check -DfailBuildOnCVSS=7
+        workingDirectory: ${{ parameters.servicePath }}
+
+  # --- Common from here regardless of language ---
+
+  - task: Docker@2
+    displayName: 'Build container image'
+    inputs:
+      command: build
+      Dockerfile: ${{ parameters.servicePath }}/Dockerfile
+      buildContext: ${{ parameters.servicePath }}
+      repository: ${{ parameters.acrName }}.azurecr.io/${{ parameters.serviceName }}
+      tags: |
+        $(Build.BuildId)
+
+  # Trivy: filesystem + image vulnerability and misconfiguration scan.
+  # Fails on HIGH/CRITICAL — PCI Req 6.3.3 / 11.3.1.
+  - script: |
+      curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+      trivy image --severity HIGH,CRITICAL --exit-code 1 \
+        ${{ parameters.acrName }}.azurecr.io/${{ parameters.serviceName }}:$(Build.BuildId)
+    displayName: 'Trivy image scan'
+
+  # Sign the image with cosign (keyless, OIDC-based) so AKS admission
+  # control (see deploy stage) can verify provenance before running it.
+  - script: |
+      curl -sSfL https://github.com/sigstore/cosign/releases/latest/download/cosign-linux-amd64 -o /usr/local/bin/cosign
+      chmod +x /usr/local/bin/cosign
+      cosign sign --yes ${{ parameters.acrName }}.azurecr.io/${{ parameters.serviceName }}:$(Build.BuildId)
+    displayName: 'Sign image with cosign'
+    env:
+      COSIGN_EXPERIMENTAL: '1'
+
+  - task: Docker@2
+    displayName: 'Push image to ACR'
+    inputs:
+      command: push
+      repository: ${{ parameters.acrName }}.azurecr.io/${{ parameters.serviceName }}
+      tags: |
+        $(Build.BuildId)

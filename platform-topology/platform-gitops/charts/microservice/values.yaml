@@ -1,0 +1,54 @@
+# Defaults every service inherits unless overridden in its own
+# services/<name>/values-<env>.yaml. Deliberately secure-by-default:
+# non-root, read-only root filesystem, no privilege escalation,
+# resource limits required (no service ships without them).
+
+replicaCount: 2
+
+image:
+  repository: ""   # set per service
+  tag: ""            # set by CI's automated PR
+  pullPolicy: IfNotPresent
+
+service:
+  port: 8080
+  targetPort: 8080
+
+healthCheck:
+  path: /healthz
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  readOnlyRootFilesystem: true
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: ["ALL"]
+
+# Every service gets a dedicated Managed Identity via Workload Identity —
+# no shared/broad identity across services. Value is the client ID of
+# the User Assigned Managed Identity provisioned in platform-infra for
+# this specific service.
+workloadIdentity:
+  clientId: ""
+
+networkPolicy:
+  enabled: true
+  # Default-deny ingress except from the ingress controller namespace.
+  allowFromNamespace: ingress-nginx
+
+env: []

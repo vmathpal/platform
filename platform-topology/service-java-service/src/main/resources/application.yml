@@ -1,0 +1,21 @@
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+spring:
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          # Issuer/JWKS URI supplied via environment at deploy time,
+          # pointed at Azure AD (Entra ID) — never hardcoded here.
+          issuer-uri: ${AAD_ISSUER_URI:}
